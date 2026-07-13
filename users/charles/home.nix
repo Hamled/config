@@ -163,6 +163,7 @@
     windowManager.sway = {
       enable = true;
       extraOptions = ["--unsupported-gpu"];
+      wrapperFeatures.gtk = true;
 
       config = let
         fontsSetting = {
