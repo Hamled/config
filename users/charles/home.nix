@@ -330,6 +330,7 @@
     mailutils
     claude-code
     claude-agent-acp
+    playwright-mcp
     wmenu
 
     awscli2
