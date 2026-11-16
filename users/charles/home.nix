@@ -303,7 +303,10 @@
     jq
     xh
     rustup
-    devenv
+    # Build devenv's Nix fork with 2.35 packaging (nixpkgs 8ce2e123397c); drop once the flake input has it.
+    (devenv.override {
+      nixVersions = nixVersions // {nixComponents_git = nixVersions.nixComponents_2_35;};
+    })
     discord
     cloudflare-warp
     postman
