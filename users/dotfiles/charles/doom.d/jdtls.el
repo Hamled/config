@@ -67,5 +67,122 @@ Generated `--include-build' arguments go after any arguments in EXTRA."
   "Return the deps in INFO whose override path does not exist."
   (+jdtls--missing info "override"))
 
+;;; Eglot integration
+
+(define-error '+jdtls-info-error "jdtls-info failed")
+
+(defvar +jdtls--projects (make-hash-table :test 'equal)
+  "Project root -> (INFO . JAVA-HOME), filled when JDT.ls starts.
+The workspace configuration function runs in a temp buffer without the
+direnv environment, so it reads these values from here.")
+
+(defun +jdtls--run-info (dir &optional create)
+  "Run jdtls-info for DIR with the current buffer's environment and return INFO.
+With CREATE, pass --create. Signal `+jdtls-info-error' with stderr on failure."
+  (let ((env process-environment)
+        (path exec-path)
+        (err (make-temp-file "jdtls-info-err")))
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local process-environment env
+                      exec-path path
+                      default-directory (file-name-as-directory dir))
+          (if (eql 0 (apply #'call-process "jdtls-info" nil (list t err) nil
+                            (append (when create '("--create")) (list (expand-file-name dir)))))
+              (progn (goto-char (point-min))
+                     (json-parse-buffer :object-type 'plist :array-type 'list
+                                        :null-object nil :false-object nil))
+            (signal '+jdtls-info-error
+                    (list (with-temp-buffer (insert-file-contents err) (buffer-string))))))
+      (delete-file err))))
+
+(defun +jdtls--show-error (text)
+  (with-current-buffer (get-buffer-create "*jdtls-info*")
+    (let ((inhibit-read-only t)) (erase-buffer) (insert text))
+    (display-buffer (current-buffer))))
+
+(defun +jdtls--dep-names (deps)
+  (mapconcat (lambda (d) (format "%s@%s" (plist-get d :coordinate) (plist-get d :version))) deps ", "))
+
+(defun +jdtls--info-for-buffer (root)
+  "Return INFO for the current buffer's Gradle project under ROOT, nil in the fallback.
+Asks before creating worktrees and before the fallback start."
+  (let* ((dir (or (locate-dominating-file default-directory "gradlew") root))
+         (info (condition-case e
+                   (progn (message "jdtls-info: querying Gradle...")
+                          (+jdtls--run-info dir))
+                 (+jdtls-info-error
+                  (+jdtls--show-error (cadr e))
+                  (unless (y-or-n-p "jdtls-info failed. Start JDT.ls without Lombok and included builds? ")
+                    (user-error "JDT.ls not started"))
+                  nil))))
+    (when-let* ((missing (+jdtls-missing-default-deps info)))
+      (if (y-or-n-p (format "Create dependency worktrees for %s? " (+jdtls--dep-names missing)))
+          (condition-case e
+              (setq info (+jdtls--run-info dir t))
+            (+jdtls-info-error (+jdtls--show-error (cadr e))
+                               (display-warning 'jdtls "Creating dependency worktrees failed, see *jdtls-info*")))
+        (display-warning 'jdtls (format "No included build for missing worktrees: %s" (+jdtls--dep-names missing)))))
+    (when-let* ((missing (+jdtls-missing-override-deps info)))
+      (display-warning 'jdtls (format "Override paths do not exist: %s"
+                                      (mapconcat (lambda (d) (plist-get d :worktree)) missing ", "))))
+    (when (plist-get info :lombokUnresolved)
+      (display-warning 'jdtls "The Lombok jar is not downloaded yet. Run Gradle online once, then reconnect."))
+    (when-let* ((unresolved (plist-get info :unresolved)))
+      (display-warning 'jdtls (format "Not downloaded yet, no included build: %s. Run Gradle online once, then reconnect."
+                                      (string-join unresolved ", "))))
+    info))
+
+(defun +jdtls--initialization-options (server)
+  (list
+   ;; JDT.ls only accepts workspace folders from init options.
+   ;; See: https://github.com/eclipse-jdtls/eclipse.jdt.ls/issues/1245
+   :workspaceFolders (vconcat (mapcar (lambda (f) (plist-get f :uri)) (eglot-workspace-folders server)))
+   ;; JDT.ls does not rebuild after didChangeConfiguration, so the first import needs the settings.
+   :settings (eglot--workspace-configuration-plist server)))
+
+(defun +jdtls-contact (_interactive project)
+  "Eglot contact function for JDT.ls in PROJECT."
+  (let* ((root (expand-file-name (project-root project)))
+         (data-dir (+jdtls-data-directory root (project-name project)))
+         (info (and (executable-find "jdtls-info") (+jdtls--info-for-buffer root))))
+    (puthash root (cons info (getenv "JAVA_HOME")) +jdtls--projects)
+    `(,@(+jdtls-command info data-dir) :initializationOptions +jdtls--initialization-options)))
+
+(defun +jdtls-workspace-configuration (server)
+  "Default `eglot-workspace-configuration': generated settings for JDT.ls servers."
+  (when (cl-intersection '(java-mode java-ts-mode) (eglot--major-modes server))
+    (let ((entry (gethash (expand-file-name (project-root (eglot--project server))) +jdtls--projects)))
+      (+jdtls-settings +jdtls-extra-settings (car entry) (cdr entry)))))
+
+(defun +jdtls-restart (&optional before-start)
+  "Stop JDT.ls for this project and start it with a new jdtls-info result.
+Use this after a change to `.jdtls-deps.overrides': `eglot-reconnect' reuses
+the old command and settings. Call BEFORE-START, if non-nil, between the two."
+  (interactive)
+  (when-let* ((server (eglot-current-server))) (eglot-shutdown server))
+  (when before-start (funcall before-start))
+  (apply #'eglot (eglot--guess-contact)))
+
+(defun +jdtls-reset-data ()
+  "Stop JDT.ls for this project, delete its data directory, and start it again."
+  (interactive)
+  (let* ((project (project-current t))
+         (dir (+jdtls-data-directory (project-root project) (project-name project))))
+    (+jdtls-restart (lambda ()
+                      (when (and (file-directory-p dir) (y-or-n-p (format "Delete %s? " dir)))
+                        (delete-directory dir t))))))
+
+(defun eglot-jdtls-project-config-update (server)
+  "Send a signal to SERVER to update the Java project configuration.
+When called interactively, use the currently active server"
+  (interactive (list (eglot--current-server-or-lose)))
+  (jsonrpc-notify server :java/projectConfigurationsUpdate
+                  (list :identifiers (eglot--TextDocumentIdentifier))))
+
+(with-eval-after-load 'eglot
+  (setf (alist-get '(java-mode java-ts-mode) eglot-server-programs nil nil #'equal) #'+jdtls-contact)
+  (setq-default eglot-workspace-configuration #'+jdtls-workspace-configuration))
+
 (provide 'jdtls)
 ;;; jdtls.el ends here

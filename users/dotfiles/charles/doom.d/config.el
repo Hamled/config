@@ -76,27 +76,10 @@
 ;; they are implemented.
 
 
-(after! lsp-java
-  (setq
-   ;; Let jdt.ls use a lot of memory
-   lsp-java-vmargs
-   `(,@lsp-java-vmargs
-     "-Xmx5G")
-
-   ;; Use absolute path for workspace dir
-   lsp-java-workspace-dir
-   (expand-file-name lsp-java-workspace-dir)
-
-   ;; Don't format Java files with LSP
-   lsp-java-format-enabled nil
-
-   ;; Allow Gradle wrappers used by specific projects
-   lsp-java-imports-gradle-wrapper-checksums
-   ;; cmdnctrl/scoreboard/scoreboard-api
-   [(:sha256 "e68185c8c0f67873dcd98916621870266a71584dfb0a2861d87d7077ebc39837"
-     :allowed t)]))
-
 (add-hook 'java-mode-local-vars-hook #'lsp! 'append)
+
+;; JDT.ls command and settings from jdtls-info (config-devenv)
+(load! "jdtls")
 
 
 ;; Use prettier to format typescript
@@ -104,23 +87,6 @@
   +format-with-lsp nil)
 (setq-hook! 'typescript-tsx-mode-hook
   +format-with-lsp nil)
-
-;; Extra LSP mode file watch ignore patterns
-(defvar lsp-file-watch-ignored-directories-global
-  '("[/\\\\]\\.devenv\\'")
-  "Extra LSP mode file watcher ignored directories to use globally.")
-(defvar lsp-file-watch-ignored-directories-local
-  nil
-  "Extra LSP mode file watcher ignored directories to use locally.")
-(put 'lsp-file-watch-ignored-directories-local 'safe-local-variable #'lsp--string-listp)
-
-(after! lsp-mode
-  (add-function :around (symbol-function 'lsp-file-watch-ignored-directories)
-                (lambda (orig)
-                  (append
-                   (funcall orig)
-                   lsp-file-watch-ignored-directories-global
-                   lsp-file-watch-ignored-directories-local))))
 
 (defun projectile-customizable-project-name (root)
   (with-temp-buffer
@@ -167,34 +133,6 @@
               #'workspaces-project-unique-name-advice))
 
 (set-formatter! 'alejandra '("alejandra" "--quiet") :modes '(nix-mode nix-ts-mode))
-
-(after! eglot
-  (setf (alist-get '(java-mode java-ts-mode) eglot-server-programs nil nil #'equal)
-        `("jdtls-local" ; Prefer using local customized version of jdtls for Java
-          :initializationOptions
-          ,(lambda (server)
-             (list
-              ;; JDT.ls only accepts workspace folders from init options
-              ;; See: https://github.com/eclipse-jdtls/eclipse.jdt.ls/issues/1245
-              :workspaceFolders
-              (vconcat (mapcar (lambda (folder)
-                                 (plist-get folder :uri))
-                               (eglot-workspace-folders server)))
-              ;; JDT.ls doesn't automatically rebuild after didConfigurationChange
-              ;; however it does allow providing the workspace configuration as an
-              ;; init option, so the initial build can use the correct configuration
-              :settings
-              (eglot--workspace-configuration-plist server)))))
-
-  (defun eglot-jdtls-project-config-update (server)
-    "Send a signal to SERVER to update the Java project configuration.
-     When called interactively, use the currently active server"
-    (interactive (list (eglot--current-server-or-lose)))
-    (jsonrpc-notify
-     server :java/projectConfigurationsUpdate
-     (list
-      :identifiers
-      (eglot--TextDocumentIdentifier)))))
 
 (setq treesit-auto-install-grammar 'never)
 
