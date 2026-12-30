@@ -77,6 +77,7 @@
 
 
 (add-hook 'java-mode-local-vars-hook #'lsp! 'append)
+(add-hook 'java-ts-mode-local-vars-hook #'lsp! 'append)
 
 ;; JDT.ls command and settings from jdtls-info (config-devenv)
 (load! "jdtls")
@@ -109,15 +110,7 @@
                   (funcall projectile-project-name-function
                            (project-root project)))
                  (t (apply orig-fun (list project))))))
-  (put 'projectile-project-name 'safe-local-variable #'stringp)
-
-  ;; Include external project roots defined in dir locals
-  (defvar projectile-external-roots nil)
-  (put 'projectile-external-roots 'safe-local-variable
-       (lambda (val)
-         (and (listp val) (-every #'stringp val))))
-  (cl-defmethod project-external-roots ((_project (head projectile)))
-    projectile-external-roots))
+  (put 'projectile-project-name 'safe-local-variable #'stringp))
 
 (defun workspaces-project-unique-name-advice (orig-fun project-root)
   (let ((custom-name (funcall projectile-project-name-function

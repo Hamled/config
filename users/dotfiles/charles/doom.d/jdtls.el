@@ -134,12 +134,10 @@ Asks before creating worktrees and before the fallback start."
     info))
 
 (defun +jdtls--initialization-options (server)
-  (list
-   ;; JDT.ls only accepts workspace folders from init options.
-   ;; See: https://github.com/eclipse-jdtls/eclipse.jdt.ls/issues/1245
-   :workspaceFolders (vconcat (mapcar (lambda (f) (plist-get f :uri)) (eglot-workspace-folders server)))
-   ;; JDT.ls does not rebuild after didChangeConfiguration, so the first import needs the settings.
-   :settings (eglot--workspace-configuration-plist server)))
+  ;; With the settings here, the first Gradle import already has the included
+  ;; builds. Without them, JDT.ls imports once, then again after
+  ;; didChangeConfiguration (tested with JDT.ls 1.63.0 on 2026-12-30).
+  (list :settings (eglot--workspace-configuration-plist server)))
 
 (defun +jdtls-contact (_interactive project)
   "Eglot contact function for JDT.ls in PROJECT."
@@ -179,6 +177,13 @@ When called interactively, use the currently active server"
   (interactive (list (eglot--current-server-or-lose)))
   (jsonrpc-notify server :java/projectConfigurationsUpdate
                   (list :identifiers (eglot--TextDocumentIdentifier))))
+
+(defun +jdtls--extend-to-xref-h ()
+  "Let dependency files reached by go-to-definition use this JDT.ls server.
+Without it, Eglot starts a second JDT.ls for the dependency worktree."
+  (setq-local eglot-extend-to-xref t))
+(add-hook 'java-mode-hook #'+jdtls--extend-to-xref-h)
+(add-hook 'java-ts-mode-hook #'+jdtls--extend-to-xref-h)
 
 (with-eval-after-load 'eglot
   (setf (alist-get '(java-mode java-ts-mode) eglot-server-programs nil nil #'equal) #'+jdtls-contact)
