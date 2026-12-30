@@ -90,8 +90,13 @@ With CREATE, pass --create. Signal `+jdtls-info-error' with stderr on failure."
           (if (eql 0 (apply #'call-process "jdtls-info" nil (list t err) nil
                             (append (when create '("--create")) (list (expand-file-name dir)))))
               (progn (goto-char (point-min))
-                     (json-parse-buffer :object-type 'plist :array-type 'list
-                                        :null-object nil :false-object nil))
+                     (condition-case e
+                         (json-parse-buffer :object-type 'plist :array-type 'list
+                                            :null-object nil :false-object nil)
+                       (json-error
+                        (signal '+jdtls-info-error
+                                (list (format "jdtls-info printed output that is not JSON: %S\n%s"
+                                              e (buffer-string)))))))
             (signal '+jdtls-info-error
                     (list (with-temp-buffer (insert-file-contents err) (buffer-string))))))
       (delete-file err))))

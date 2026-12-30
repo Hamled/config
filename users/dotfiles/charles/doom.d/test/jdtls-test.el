@@ -58,3 +58,14 @@
 (ert-deftest jdtls-test-extra-settings-safe ()
   (should (funcall (get '+jdtls-extra-settings 'safe-local-variable) '(:java (:x 1))))
   (should-not (funcall (get '+jdtls-extra-settings 'safe-local-variable) (lambda () 1))))
+
+(ert-deftest jdtls-test-run-info-bad-output ()
+  "Output that is not JSON signals `+jdtls-info-error', so the fallback runs."
+  (let* ((bin (make-temp-file "jdtls-bin" t))
+         (exec-path (cons bin exec-path)))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "jdtls-info" bin) (insert "#!/bin/sh\necho\n"))
+          (set-file-modes (expand-file-name "jdtls-info" bin) #o755)
+          (should-error (+jdtls--run-info temporary-file-directory) :type '+jdtls-info-error))
+      (delete-directory bin t))))
