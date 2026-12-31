@@ -101,6 +101,8 @@
   (car project))
 
 (after! projectile
+  ;; Temporary: saves the .projectile file when the prefixless warning fires.
+  (load! "debug-projectile")
   (setq projectile-per-project-compilation-buffer t
         projectile-project-name-function #'projectile-customizable-project-name)
   (advice-add 'project-name :around
