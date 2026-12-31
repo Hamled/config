@@ -6,6 +6,9 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+;; Loads Eglot at startup (about 0.1 s under emacs -Q), so that the server
+;; class and its methods are plain top-level definitions.
+(require 'eglot)
 
 (defvar-local +jdtls-extra-settings nil
   "Extra JDT.ls settings for this project, as a `:java ...' plist.
@@ -66,6 +69,18 @@ running."
                         (t (format "%s: %s" type (cdr status))))
                   (if running (concat "running: " (string-join running ", ")) "no tasks running")))))
 
+(defun +jdtls--mode-line-text (status)
+  "Return the mode-line text for the last JDT.ls STATUS, or nil once it is ready.
+STATUS is (TYPE . MESSAGE) from `language/status', or nil."
+  (pcase (car status)
+    ("ServiceReady" nil)
+    ("Error" "JDT.ls error")
+    (_ "JDT.ls importing")))
+
+(defun +jdtls--command-data-dir (command)
+  "Return the argument after -data in the JDT.ls COMMAND list."
+  (cadr (member "-data" command)))
+
 (defun +jdtls--plist-p (v)
   (and (consp v) (keywordp (car v))))
 
@@ -104,6 +119,17 @@ Generated `--include-build' arguments go after any arguments in EXTRA."
 ;;; Eglot integration
 
 (define-error '+jdtls-info-error "jdtls-info failed")
+
+(defclass +jdtls-server (eglot-lsp-server)
+  ((status :initform nil :accessor +jdtls-server-status
+           :documentation "Last `language/status' from JDT.ls, as (TYPE . MESSAGE)."))
+  :documentation "JDT.ls started by `+jdtls-contact'.")
+
+(cl-defmethod eglot-handle-notification
+  ((server +jdtls-server) (_method (eql language/status)) &key type message &allow-other-keys)
+  "Remember the last JDT.ls status, for `+jdtls-import-status' and the mode line."
+  (setf (+jdtls-server-status server) (cons type message))
+  (force-mode-line-update t))
 
 (defvar +jdtls--projects (make-hash-table :test 'equal)
   "Project root -> (INFO . JAVA-HOME), filled when JDT.ls starts.
@@ -281,7 +307,7 @@ the old command and settings. Call BEFORE-START, if non-nil, between the two."
 (defun +jdtls-import-status ()
   "Show whether JDT.ls finished importing this buffer's project.
 Return non-nil when the import finished and no JDT.ls task is running.
-Doom's mode line hides Eglot's progress indicator, so use this instead."
+The mode line shows a short form of this, see `+jdtls-mode-line'."
   (interactive)
   (let* ((server (eglot-current-server))
          (summary (cond ((null server) '(nil . "No Eglot server for this buffer"))
@@ -307,22 +333,44 @@ Without it, Eglot starts a second JDT.ls for the dependency worktree."
 (add-hook 'java-mode-hook #'+jdtls--extend-to-xref-h)
 (add-hook 'java-ts-mode-hook #'+jdtls--extend-to-xref-h)
 
-(with-eval-after-load 'eglot
-  (defclass +jdtls-server (eglot-lsp-server)
-    ((status :initform nil :accessor +jdtls-server-status
-             :documentation "Last `language/status' from JDT.ls, as (TYPE . MESSAGE)."))
-    :documentation "JDT.ls started by `+jdtls-contact'.")
-  (cl-defmethod eglot-handle-notification
-    ((server +jdtls-server) (_method (eql language/status)) &key type message &allow-other-keys)
-    "Remember the last JDT.ls status, for `+jdtls-import-status'."
-    (setf (+jdtls-server-status server) (cons type message)))
-  (cl-defmethod eglot-workspace-folders ((server +jdtls-server))
-    "The project root and the existing dependency builds of SERVER."
-    (let ((root (expand-file-name (project-root (eglot--project server)))))
-      (vconcat (mapcar (lambda (dir) (list :uri (eglot-path-to-uri dir) :name (abbreviate-file-name dir)))
-                       (+jdtls-workspace-folder-dirs root (car (gethash root +jdtls--projects)))))))
-  (setf (alist-get '(java-mode java-ts-mode) eglot-server-programs nil nil #'equal) #'+jdtls-contact)
-  (setq-default eglot-workspace-configuration #'+jdtls-workspace-configuration))
+(defun +jdtls-open-log ()
+  "Open the JDT.ls log (<data dir>/.metadata/.log) of this buffer's server."
+  (interactive)
+  (let* ((server (eglot--current-server-or-lose))
+         (dir (or (+jdtls--command-data-dir (process-command (jsonrpc--process server)))
+                  (user-error "This buffer's Eglot server has no -data argument")))
+         (log (expand-file-name ".metadata/.log" dir)))
+    (unless (file-exists-p log) (user-error "No JDT.ls log yet: %s" log))
+    (find-file-read-only-other-window log)
+    (auto-revert-tail-mode 1)))
+
+(defun +jdtls-mode-line ()
+  "Mode-line text: Eglot progress, and JDT.ls state until it is ready.
+Doom's mode line hides Eglot's own indicator, which includes the progress."
+  (when-let* (((eglot-managed-p))
+              (server (eglot-current-server)))
+    (let* ((progress (format-mode-line eglot-mode-line-progress nil nil (current-buffer)))
+           (text (and (object-of-class-p server '+jdtls-server)
+                      (+jdtls--mode-line-text (+jdtls-server-status server))))
+           (parts (delq nil (list (and text (propertize text 'face 'warning
+                                                        'help-echo (lambda (&rest _)
+                                                                     (cdr (+jdtls--import-status-summary
+                                                                           (+jdtls-server-status server)
+                                                                           (hash-table-values (eglot--progress-reporters server)))))))
+                                  (and (not (string-empty-p progress)) progress)))))
+      ;; The result is a mode-line construct, so escape the % in the progress.
+      (and parts (string-replace "%" "%%" (concat (string-join parts " ") " "))))))
+
+(cl-defmethod eglot-workspace-folders ((server +jdtls-server))
+  "The project root and the existing dependency builds of SERVER."
+  (let ((root (expand-file-name (project-root (eglot--project server)))))
+    (vconcat (mapcar (lambda (dir) (list :uri (eglot-path-to-uri dir) :name (abbreviate-file-name dir)))
+                     (+jdtls-workspace-folder-dirs root (car (gethash root +jdtls--projects)))))))
+
+(setf (alist-get '(java-mode java-ts-mode) eglot-server-programs nil nil #'equal) #'+jdtls-contact)
+(setq-default eglot-workspace-configuration #'+jdtls-workspace-configuration)
+;; Not keyed on `eglot--managed-mode': doom-modeline deletes that entry.
+(add-to-list 'mode-line-misc-info '(:eval (+jdtls-mode-line)))
 
 (provide 'jdtls)
 ;;; jdtls.el ends here

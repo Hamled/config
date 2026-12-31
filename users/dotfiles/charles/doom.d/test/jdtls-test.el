@@ -230,3 +230,27 @@ BIN is bound to its directory, and LOG to a log file inside it."
               ((symbol-function '+jdtls-restart) #'ignore))
       (+jdtls-reset-data)
       (should-not (car args)))))
+
+;;; Log and mode line
+
+(ert-deftest jdtls-test-command-data-dir ()
+  "The data directory is the argument after -data in the server command."
+  (should (equal (+jdtls--command-data-dir '("jdtls" "--jvm-arg=-javaagent:/l.jar" "-data" "/s/jdtls/x"))
+                 "/s/jdtls/x"))
+  (should-not (+jdtls--command-data-dir '("jdtls"))))
+
+(ert-deftest jdtls-test-mode-line-text ()
+  "The mode line shows JDT.ls only until the first import finishes."
+  (should-not (+jdtls--mode-line-text '("ServiceReady" . "ServiceReady")))
+  (should (equal (+jdtls--mode-line-text '("Starting" . "Init...")) "JDT.ls importing"))
+  (should (equal (+jdtls--mode-line-text nil) "JDT.ls importing"))
+  (should (equal (+jdtls--mode-line-text '("Error" . "x")) "JDT.ls error")))
+
+(ert-deftest jdtls-test-server-class-defined-on-load ()
+  "Loading jdtls.el alone defines the server class (checked in a fresh Emacs)."
+  (let ((dir (file-name-directory (locate-library "jdtls"))))
+    (should (equal (with-output-to-string
+                     (call-process (expand-file-name invocation-name invocation-directory) nil standard-output nil
+                                   "-Q" "--batch" "-L" dir "--eval"
+                                   "(progn (require 'jdtls) (princ (if (find-class '+jdtls-server nil) \"yes\" \"no\")))"))
+                   "yes"))))
