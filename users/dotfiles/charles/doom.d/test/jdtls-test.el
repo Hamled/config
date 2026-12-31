@@ -239,13 +239,6 @@ BIN is bound to its directory, and LOG to a log file inside it."
                  "/s/jdtls/x"))
   (should-not (+jdtls--command-data-dir '("jdtls"))))
 
-(ert-deftest jdtls-test-mode-line-text ()
-  "The mode line shows JDT.ls only until the first import finishes."
-  (should-not (+jdtls--mode-line-text '("ServiceReady" . "ServiceReady")))
-  (should (equal (+jdtls--mode-line-text '("Starting" . "Init...")) "JDT.ls importing"))
-  (should (equal (+jdtls--mode-line-text nil) "JDT.ls importing"))
-  (should (equal (+jdtls--mode-line-text '("Error" . "x")) "JDT.ls error")))
-
 (ert-deftest jdtls-test-server-class-defined-on-load ()
   "Loading jdtls.el alone defines the server class (checked in a fresh Emacs)."
   (let ((dir (file-name-directory (locate-library "jdtls"))))
@@ -254,3 +247,24 @@ BIN is bound to its directory, and LOG to a log file inside it."
                                    "-Q" "--batch" "-L" dir "--eval"
                                    "(progn (require 'jdtls) (princ (if (find-class '+jdtls-server nil) \"yes\" \"no\")))"))
                    "yes"))))
+(ert-deftest jdtls-test-mode-line-text ()
+  "The mode line names every running JDT.ls activity, and shows nothing when idle."
+  (should-not (+jdtls--mode-line-text '("ServiceReady" . "ServiceReady") nil))
+  (should-not (+jdtls--mode-line-text '("ServiceReady" . "ServiceReady")
+                                      '((eglot--mode-line-reporter "t" "Building" "done" 100))))
+  (should (equal (+jdtls--mode-line-text '("Starting" . "Init...") nil) "JDT.ls importing"))
+  (should (equal (+jdtls--mode-line-text nil nil) "JDT.ls importing"))
+  (should (equal (+jdtls--mode-line-text '("Error" . "x") nil) "JDT.ls error"))
+  ;; After ServiceReady, the first word of the running task title, without "...".
+  (should (equal (+jdtls--mode-line-text '("ServiceReady" . "ServiceReady")
+                                         '((eglot--mode-line-reporter "t" "Synchronize Gradle projects with workspace" "s" 5)))
+                 "JDT.ls synchronize"))
+  (should (equal (+jdtls--mode-line-text '("ServiceReady" . "ServiceReady")
+                                         '((eglot--mode-line-reporter "t" "Searching..." "80% 106 files" 80)))
+                 "JDT.ls searching"))
+  ;; More than one task: the first title and a count of the others.
+  (should (equal (+jdtls--mode-line-text '("ServiceReady" . "ServiceReady")
+                                         '((eglot--mode-line-reporter "a" "Building" "b" 10)
+                                           (eglot--mode-line-reporter "b" "Synchronizing projects" "s" 40)
+                                           (eglot--mode-line-reporter "c" "Done" "d" 100)))
+                 "JDT.ls building +1")))

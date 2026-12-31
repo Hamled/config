@@ -49,9 +49,7 @@ ServiceReady once the first import finishes. REPORTERS are the values of
 `eglot--progress-reporters'. Only mode-line reporters below 100% count as
 running."
   (let* ((type (car status))
-         (running (cl-loop for pr in reporters
-                           when (and (eq (car-safe pr) 'eglot--mode-line-reporter)
-                                     (not (eql (nth 4 pr) 100)))
+         (running (cl-loop for pr in (+jdtls--running-reporters reporters)
                            collect (let ((title (nth 2 pr)) (msg (nth 3 pr)) (pct (nth 4 pr)))
                                      ;; JDT.ls repeats the title and percentage in the message.
                                      (string-join
@@ -69,13 +67,25 @@ running."
                         (t (format "%s: %s" type (cdr status))))
                   (if running (concat "running: " (string-join running ", ")) "no tasks running")))))
 
-(defun +jdtls--mode-line-text (status)
-  "Return the mode-line text for the last JDT.ls STATUS, or nil once it is ready.
-STATUS is (TYPE . MESSAGE) from `language/status', or nil."
-  (pcase (car status)
-    ("ServiceReady" nil)
-    ("Error" "JDT.ls error")
-    (_ "JDT.ls importing")))
+(defun +jdtls--running-reporters (reporters)
+  "Return the Eglot mode-line REPORTERS below 100%."
+  (cl-remove-if-not (lambda (pr) (and (eq (car-safe pr) 'eglot--mode-line-reporter)
+                                      (not (eql (nth 4 pr) 100))))
+                    reporters))
+
+(defun +jdtls--mode-line-text (status reporters)
+  "Return the mode-line text for JDT.ls STATUS and REPORTERS, or nil when idle.
+STATUS is (TYPE . MESSAGE) from `language/status', or nil. REPORTERS are the
+values of `eglot--progress-reporters'."
+  (let ((running (+jdtls--running-reporters reporters)))
+    (pcase (car status)
+      ("Error" "JDT.ls error")
+      ("ServiceReady"
+       (when running
+         (concat "JDT.ls " (downcase (string-remove-suffix
+                                      "..." (car (split-string (or (nth 2 (car running)) "busy")))))
+                 (when (cdr running) (format " +%d" (length (cdr running)))))))
+      (_ "JDT.ls importing"))))
 
 (defun +jdtls--command-data-dir (command)
   "Return the argument after -data in the JDT.ls COMMAND list."
@@ -345,13 +355,14 @@ Without it, Eglot starts a second JDT.ls for the dependency worktree."
     (auto-revert-tail-mode 1)))
 
 (defun +jdtls-mode-line ()
-  "Mode-line text: Eglot progress, and JDT.ls state until it is ready.
+  "Mode-line text: Eglot progress, and the running JDT.ls activity.
 Doom's mode line hides Eglot's own indicator, which includes the progress."
   (when-let* (((eglot-managed-p))
               (server (eglot-current-server)))
     (let* ((progress (format-mode-line eglot-mode-line-progress nil nil (current-buffer)))
+           (reporters (hash-table-values (eglot--progress-reporters server)))
            (text (and (object-of-class-p server '+jdtls-server)
-                      (+jdtls--mode-line-text (+jdtls-server-status server))))
+                      (+jdtls--mode-line-text (+jdtls-server-status server) reporters)))
            (parts (delq nil (list (and text (propertize text 'face 'warning
                                                         'help-echo (lambda (&rest _)
                                                                      (cdr (+jdtls--import-status-summary
