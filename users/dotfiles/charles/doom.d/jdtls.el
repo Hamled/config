@@ -32,6 +32,40 @@ Set it in `.dir-locals.el'. Generated settings are merged on top.")
            when (plist-get dep :exists)
            append (list "--include-build" (plist-get dep :build))))
 
+(defun +jdtls-workspace-folder-dirs (root info)
+  "Return the JDT.ls workspace folders: ROOT and the existing dep builds in INFO.
+JDT.ls deletes Gradle projects outside its workspace folders on every start,
+so the included builds must be workspace folders to survive a restart."
+  (cons root (cl-loop for dep in (plist-get info :deps)
+                      when (plist-get dep :exists) collect (plist-get dep :build))))
+
+(defun +jdtls--import-status-summary (status reporters)
+  "Return (READY . TEXT) for the last JDT.ls STATUS and Eglot progress REPORTERS.
+STATUS is (TYPE . MESSAGE) from `language/status', or nil. JDT.ls sends
+ServiceReady once the first import finishes. REPORTERS are the values of
+`eglot--progress-reporters'. Only mode-line reporters below 100% count as
+running."
+  (let* ((type (car status))
+         (running (cl-loop for pr in reporters
+                           when (and (eq (car-safe pr) 'eglot--mode-line-reporter)
+                                     (not (eql (nth 4 pr) 100)))
+                           collect (let ((title (nth 2 pr)) (msg (nth 3 pr)) (pct (nth 4 pr)))
+                                     ;; JDT.ls repeats the title and percentage in the message.
+                                     (string-join
+                                      (delq nil (list (unless (and msg (string-prefix-p title msg)) title)
+                                                      msg
+                                                      (when (and pct (not (and msg (string-search "%" msg))))
+                                                        (format "%s%%" pct))))
+                                      " "))))
+         (ready (and (equal type "ServiceReady") (null running))))
+    (cons ready
+          (format "JDT.ls import %s (%s); %s"
+                  (if (equal type "ServiceReady") "finished" "not finished")
+                  (cond ((null status) "no status yet")
+                        ((equal type (cdr status)) type)
+                        (t (format "%s: %s" type (cdr status))))
+                  (if running (concat "running: " (string-join running ", ")) "no tasks running")))))
+
 (defun +jdtls--plist-p (v)
   (and (consp v) (keywordp (car v))))
 
@@ -206,7 +240,11 @@ Asks before creating worktrees and before the fallback start."
   ;; With the settings here, the first Gradle import already has the included
   ;; builds. Without them, JDT.ls imports once, then again after
   ;; didChangeConfiguration (tested with JDT.ls 1.63.0 on 2026-12-30).
-  (list :settings (eglot--workspace-configuration-plist server)))
+  ;; JDT.ls takes its root paths from :workspaceFolders here, else rootUri. It
+  ;; ignores the LSP workspaceFolders field (BaseInitHandler, JDT.ls 1.63.0).
+  (list :settings (eglot--workspace-configuration-plist server)
+        :workspaceFolders (vconcat (mapcar (lambda (f) (plist-get f :uri))
+                                           (eglot-workspace-folders server)))))
 
 (defun +jdtls-contact (_interactive project)
   "Eglot contact function for JDT.ls in PROJECT."
@@ -214,7 +252,7 @@ Asks before creating worktrees and before the fallback start."
          (data-dir (+jdtls-data-directory root (project-name project)))
          (info (and (executable-find "jdtls-info") (+jdtls--info-for-buffer root))))
     (puthash root (cons info (getenv "JAVA_HOME")) +jdtls--projects)
-    `(,@(+jdtls-command info data-dir) :initializationOptions +jdtls--initialization-options)))
+    `(+jdtls-server ,@(+jdtls-command info data-dir) :initializationOptions +jdtls--initialization-options)))
 
 (defun +jdtls-workspace-configuration (server)
   "Default `eglot-workspace-configuration': generated settings for JDT.ls servers."
@@ -234,11 +272,26 @@ the old command and settings. Call BEFORE-START, if non-nil, between the two."
 (defun +jdtls-reset-data ()
   "Stop JDT.ls for this project, delete its data directory, and start it again."
   (interactive)
-  (let* ((project (project-current t))
+  (let* ((project (or (project-current) (user-error "No project for this buffer")))
          (dir (+jdtls-data-directory (project-root project) (project-name project))))
     (+jdtls-restart (lambda ()
                       (when (and (file-directory-p dir) (y-or-n-p (format "Delete %s? " dir)))
                         (delete-directory dir t))))))
+
+(defun +jdtls-import-status ()
+  "Show whether JDT.ls finished importing this buffer's project.
+Return non-nil when the import finished and no JDT.ls task is running.
+Doom's mode line hides Eglot's progress indicator, so use this instead."
+  (interactive)
+  (let* ((server (eglot-current-server))
+         (summary (cond ((null server) '(nil . "No Eglot server for this buffer"))
+                        ((not (object-of-class-p server '+jdtls-server))
+                         '(nil . "This buffer's Eglot server was not started by +jdtls-contact"))
+                        (t (+jdtls--import-status-summary
+                            (+jdtls-server-status server)
+                            (hash-table-values (eglot--progress-reporters server)))))))
+    (message "%s" (cdr summary))
+    (car summary)))
 
 (defun eglot-jdtls-project-config-update (server)
   "Send a signal to SERVER to update the Java project configuration.
@@ -255,6 +308,19 @@ Without it, Eglot starts a second JDT.ls for the dependency worktree."
 (add-hook 'java-ts-mode-hook #'+jdtls--extend-to-xref-h)
 
 (with-eval-after-load 'eglot
+  (defclass +jdtls-server (eglot-lsp-server)
+    ((status :initform nil :accessor +jdtls-server-status
+             :documentation "Last `language/status' from JDT.ls, as (TYPE . MESSAGE)."))
+    :documentation "JDT.ls started by `+jdtls-contact'.")
+  (cl-defmethod eglot-handle-notification
+    ((server +jdtls-server) (_method (eql language/status)) &key type message &allow-other-keys)
+    "Remember the last JDT.ls status, for `+jdtls-import-status'."
+    (setf (+jdtls-server-status server) (cons type message)))
+  (cl-defmethod eglot-workspace-folders ((server +jdtls-server))
+    "The project root and the existing dependency builds of SERVER."
+    (let ((root (expand-file-name (project-root (eglot--project server)))))
+      (vconcat (mapcar (lambda (dir) (list :uri (eglot-path-to-uri dir) :name (abbreviate-file-name dir)))
+                       (+jdtls-workspace-folder-dirs root (car (gethash root +jdtls--projects)))))))
   (setf (alist-get '(java-mode java-ts-mode) eglot-server-programs nil nil #'equal) #'+jdtls-contact)
   (setq-default eglot-workspace-configuration #'+jdtls-workspace-configuration))
 

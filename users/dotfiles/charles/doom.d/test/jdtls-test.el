@@ -182,3 +182,51 @@ BIN is bound to its directory, and LOG to a log file inside it."
     (let ((default-directory temporary-file-directory))
       (should (equal (cadr (should-error (+jdtls--info-for-buffer "/r/") :type 'user-error))
                      "JDT.ls not started")))))
+
+;;; Workspace folders
+
+(ert-deftest jdtls-test-workspace-folder-dirs ()
+  "The root plus each dependency build that exists, default or override."
+  (should (equal (+jdtls-workspace-folder-dirs "/r/" jdtls-test-info) '("/r/" "/w/x/java")))
+  (should (equal (+jdtls-workspace-folder-dirs "/r/" nil) '("/r/"))))
+
+(ert-deftest jdtls-test-initialization-options-folders ()
+  "JDT.ls reads its root paths only from initializationOptions.workspaceFolders."
+  (require 'eglot)
+  (cl-letf (((symbol-function 'eglot--workspace-configuration-plist) (lambda (_) '(:java (:x 1))))
+            ((symbol-function 'eglot-workspace-folders)
+             (lambda (_) [(:uri "file:///r" :name "/r") (:uri "file:///w/x/java" :name "/w/x/java")])))
+    (should (equal (+jdtls--initialization-options 'server)
+                   '(:settings (:java (:x 1)) :workspaceFolders ["file:///r" "file:///w/x/java"])))))
+
+;;; Import status
+
+(ert-deftest jdtls-test-import-status-summary ()
+  "Ready only after ServiceReady with no progress task still running."
+  (should (equal (+jdtls--import-status-summary '("ServiceReady" . "ServiceReady") nil)
+                 '(t . "JDT.ls import finished (ServiceReady); no tasks running")))
+  (should (equal (+jdtls--import-status-summary
+                  '("ServiceReady" . "ServiceReady")
+                  '((eglot--mode-line-reporter "t1" "Synchronizing projects" "scoreboard-api" 40)
+                    (eglot--mode-line-reporter "t2" "Building" "done" 100)))
+                 '(nil . "JDT.ls import finished (ServiceReady); running: Synchronizing projects scoreboard-api 40%")))
+  ;; JDT.ls repeats the title and the percentage inside the message.
+  (should (equal (+jdtls--import-status-summary
+                  '("ServiceReady" . "ServiceReady")
+                  '((eglot--mode-line-reporter "t3" "Building" "Building - 9% (Found 2 errors)" 9)))
+                 '(nil . "JDT.ls import finished (ServiceReady); running: Building - 9% (Found 2 errors)")))
+  (should (equal (+jdtls--import-status-summary '("Starting" . "Init...") nil)
+                 '(nil . "JDT.ls import not finished (Starting: Init...); no tasks running")))
+  (should (equal (+jdtls--import-status-summary nil nil)
+                 '(nil . "JDT.ls import not finished (no status yet); no tasks running"))))
+
+(ert-deftest jdtls-test-reset-data-does-not-remember-project ()
+  "`+jdtls-reset-data' must not make project.el write its project list."
+  (let (args)
+    (cl-letf (((symbol-function 'project-current)
+               (lambda (&rest a) (setq args a) '(transient . "/r/")))
+              ((symbol-function 'project-root) (lambda (_) "/r/"))
+              ((symbol-function 'project-name) (lambda (_) "r"))
+              ((symbol-function '+jdtls-restart) #'ignore))
+      (+jdtls-reset-data)
+      (should-not (car args)))))
