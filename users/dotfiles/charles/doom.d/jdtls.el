@@ -76,9 +76,9 @@ Generated `--include-build' arguments go after any arguments in EXTRA."
 The workspace configuration function runs in a temp buffer without the
 direnv environment, so it reads these values from here.")
 
-(defun +jdtls--run-info (dir &optional create)
+(defun +jdtls--run-info (dir)
   "Run jdtls-info for DIR with the current buffer's environment and return INFO.
-With CREATE, pass --create. Signal `+jdtls-info-error' with stderr on failure."
+Signal `+jdtls-info-error' with stderr on failure."
   (let ((env process-environment)
         (path exec-path)
         (err (make-temp-file "jdtls-info-err")))
@@ -87,8 +87,7 @@ With CREATE, pass --create. Signal `+jdtls-info-error' with stderr on failure."
           (setq-local process-environment env
                       exec-path path
                       default-directory (file-name-as-directory dir))
-          (if (eql 0 (apply #'call-process "jdtls-info" nil (list t err) nil
-                            (append (when create '("--create")) (list (expand-file-name dir)))))
+          (if (eql 0 (call-process "jdtls-info" nil (list t err) nil (expand-file-name dir)))
               (progn (goto-char (point-min))
                      (condition-case e
                          (json-parse-buffer :object-type 'plist :array-type 'list
@@ -109,10 +108,68 @@ With CREATE, pass --create. Signal `+jdtls-info-error' with stderr on failure."
 (defun +jdtls--dep-names (deps)
   (mapconcat (lambda (d) (format "%s@%s" (plist-get d :coordinate) (plist-get d :version))) deps ", "))
 
+(defvar +jdtls--no-create nil
+  "Non-nil means do not offer to create missing worktrees.
+Bound after a failed background create, so that the start does not ask again.")
+
+(defvar +jdtls--creating (make-hash-table :test 'equal)
+  "Gradle directory -> running `jdtls-info --create' process.")
+
+(defun +jdtls--check-not-creating (dir)
+  "Signal `user-error' if a background create for DIR is still running."
+  (when (process-live-p (gethash dir +jdtls--creating))
+    (user-error "jdtls-info: still creating dependency worktrees for %s; JDT.ls starts when that finishes" dir)))
+
+(defun +jdtls--start-eglot ()
+  "Start Eglot for the current buffer, as `+jdtls-restart' does."
+  (apply #'eglot (eglot--guess-contact)))
+
+(defun +jdtls--create-finished (proc dir buffer)
+  "Handle the end of the `jdtls-info --create' PROC for DIR, started from BUFFER.
+On success, start Eglot in BUFFER. On failure, show the output and start
+Eglot without the missing worktrees."
+  (let ((ok (eql 0 (process-exit-status proc)))
+        (out (process-buffer proc)))
+    (unwind-protect
+        (if ok
+            (message "jdtls-info: dependency worktrees created, starting JDT.ls")
+          (+jdtls--show-error (with-current-buffer out (buffer-string)))
+          (display-warning 'jdtls "Creating dependency worktrees failed, see *jdtls-info*. Starting JDT.ls without them."))
+      (kill-buffer out)
+      (remhash dir +jdtls--creating))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (let ((+jdtls--no-create (not ok)))
+          (condition-case e (+jdtls--start-eglot)
+            (error (display-warning 'jdtls (error-message-string e)))))))))
+
+(defun +jdtls--create-async (dir buffer)
+  "Run `jdtls-info --create' for DIR in the background, then start Eglot.
+Eglot starts in BUFFER, with BUFFER's environment. Git may not prompt, so a
+fetch that needs a password fails instead of waiting. Return the process."
+  (+jdtls--check-not-creating dir)
+  (let ((proc (with-current-buffer buffer
+                (let ((process-environment
+                       (append '("GIT_TERMINAL_PROMPT=0" "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+                               process-environment))
+                      (default-directory (file-name-as-directory dir)))
+                  (make-process
+                   :name "jdtls-info-create" :noquery t
+                   :buffer (generate-new-buffer " *jdtls-info-create*")
+                   :command (list "jdtls-info" "--create" (expand-file-name dir))
+                   :sentinel (lambda (proc _event)
+                               (unless (process-live-p proc)
+                                 (+jdtls--create-finished proc dir buffer))))))))
+    (process-put proc :jdtls-dir dir)
+    (puthash dir proc +jdtls--creating)
+    (message "jdtls-info: creating dependency worktrees in the background...")
+    proc))
+
 (defun +jdtls--info-for-buffer (root)
   "Return INFO for the current buffer's Gradle project under ROOT, nil in the fallback.
 Asks before creating worktrees and before the fallback start."
   (let* ((dir (or (locate-dominating-file default-directory "gradlew") root))
+         (_ (+jdtls--check-not-creating dir))
          (info (condition-case e
                    (progn (message "jdtls-info: querying Gradle...")
                           (+jdtls--run-info dir))
@@ -122,11 +179,10 @@ Asks before creating worktrees and before the fallback start."
                     (user-error "JDT.ls not started"))
                   nil))))
     (when-let* ((missing (+jdtls-missing-default-deps info)))
-      (if (y-or-n-p (format "Create dependency worktrees for %s? " (+jdtls--dep-names missing)))
-          (condition-case e
-              (setq info (+jdtls--run-info dir t))
-            (+jdtls-info-error (+jdtls--show-error (cadr e))
-                               (display-warning 'jdtls "Creating dependency worktrees failed, see *jdtls-info*")))
+      (if (and (not +jdtls--no-create)
+               (y-or-n-p (format "Create dependency worktrees for %s? " (+jdtls--dep-names missing))))
+          (progn (+jdtls--create-async dir (current-buffer))
+                 (user-error "jdtls-info: creating dependency worktrees; JDT.ls starts when that finishes"))
         (display-warning 'jdtls (format "No included build for missing worktrees: %s" (+jdtls--dep-names missing)))))
     (when-let* ((missing (+jdtls-missing-override-deps info)))
       (display-warning 'jdtls (format "Override paths do not exist: %s"

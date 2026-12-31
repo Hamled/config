@@ -69,3 +69,93 @@
           (set-file-modes (expand-file-name "jdtls-info" bin) #o755)
           (should-error (+jdtls--run-info temporary-file-directory) :type '+jdtls-info-error))
       (delete-directory bin t))))
+
+;;; Background --create
+
+(defmacro jdtls-test--with-fake-info (script &rest body)
+  "Run BODY with a fake jdtls-info on `exec-path' that runs SCRIPT (sh).
+BIN is bound to its directory, and LOG to a log file inside it."
+  (declare (indent 1))
+  `(let* ((bin (make-temp-file "jdtls-bin" t))
+          (log (expand-file-name "log" bin))
+          (exec-path (cons bin exec-path))
+          (+jdtls--creating (make-hash-table :test 'equal)))
+     (unwind-protect
+         (progn
+           (with-temp-file (expand-file-name "jdtls-info" bin)
+             (insert "#!/bin/sh\nlog=" log "\n" ,script))
+           (set-file-modes (expand-file-name "jdtls-info" bin) #o755)
+           ,@body)
+       (delete-directory bin t))))
+
+(defun jdtls-test--wait (proc)
+  (while (or (process-live-p proc) (gethash (process-get proc :jdtls-dir) +jdtls--creating))
+    (accept-process-output nil 0.05)))
+
+(ert-deftest jdtls-test-create-async-success ()
+  "A successful create starts Eglot once in the buffer, with prompts allowed."
+  (jdtls-test--with-fake-info
+      "echo \"$* GTP=$GIT_TERMINAL_PROMPT SSH=$GIT_SSH_COMMAND\" > $log\n"
+    (let (starts)
+      (cl-letf (((symbol-function '+jdtls--start-eglot)
+                 (lambda () (push (list (current-buffer) +jdtls--no-create) starts))))
+        (with-temp-buffer
+          (let ((proc (+jdtls--create-async bin (current-buffer))))
+            (should (gethash bin +jdtls--creating))
+            (jdtls-test--wait proc)
+            (should (equal starts (list (list (current-buffer) nil))))
+            (should-not (gethash bin +jdtls--creating))
+            (let ((line (with-temp-buffer (insert-file-contents log) (buffer-string))))
+              (should (string-match-p (concat "^--create " (regexp-quote (expand-file-name bin))) line))
+              (should (string-match-p "GTP=0" line))
+              (should (string-match-p "BatchMode=yes" line)))))))))
+
+(ert-deftest jdtls-test-create-async-failure ()
+  "A failed create shows its output and starts Eglot without the create prompt."
+  (jdtls-test--with-fake-info "echo boom >&2\nexit 1\n"
+    (let (starts)
+      (cl-letf (((symbol-function '+jdtls--start-eglot)
+                 (lambda () (push +jdtls--no-create starts)))
+                ((symbol-function 'display-warning) #'ignore))
+        (with-temp-buffer
+          (jdtls-test--wait (+jdtls--create-async bin (current-buffer)))
+          (should (equal starts '(t)))
+          (should (string-match-p "boom" (with-current-buffer "*jdtls-info*" (buffer-string)))))))))
+
+(ert-deftest jdtls-test-create-async-running ()
+  "A second create for the same directory while one runs is refused."
+  (jdtls-test--with-fake-info "sleep 0.5\n"
+    (cl-letf (((symbol-function '+jdtls--start-eglot) #'ignore))
+      (with-temp-buffer
+        (let ((proc (+jdtls--create-async bin (current-buffer))))
+          (should-error (+jdtls--create-async bin (current-buffer)) :type 'user-error)
+          ;; Another buffer of the same project gets no second create prompt.
+          (cl-letf (((symbol-function '+jdtls--run-info)
+                     (lambda (&rest _) '(:deps ((:coordinate "a:y" :version "2" :source "default"
+                                                 :worktree "/w/y" :build "/w/y" :exists nil)))))
+                    ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Prompted"))))
+            (let ((default-directory (file-name-as-directory bin)))
+              (should-error (+jdtls--info-for-buffer bin) :type 'user-error)))
+          (jdtls-test--wait proc))))))
+
+(ert-deftest jdtls-test-info-for-buffer-create-in-background ()
+  "Yes to the create prompt starts the background create and does not start JDT.ls now."
+  (let ((info '(:deps ((:coordinate "a:y" :version "2" :source "default" :worktree "/w/y" :build "/w/y" :exists nil))))
+        created)
+    (cl-letf (((symbol-function '+jdtls--run-info) (lambda (&rest _) info))
+              ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+              ((symbol-function '+jdtls--create-async) (lambda (dir buf) (push (list dir buf) created))))
+      (with-temp-buffer
+        (let ((default-directory temporary-file-directory))
+          (should-error (+jdtls--info-for-buffer "/r/") :type 'user-error)
+          (should (equal created (list (list "/r/" (current-buffer))))))))))
+
+(ert-deftest jdtls-test-info-for-buffer-no-create ()
+  "With `+jdtls--no-create', missing worktrees only warn."
+  (let ((info '(:deps ((:coordinate "a:y" :version "2" :source "default" :worktree "/w/y" :build "/w/y" :exists nil))))
+        (+jdtls--no-create t))
+    (cl-letf (((symbol-function '+jdtls--run-info) (lambda (&rest _) info))
+              ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Prompted")))
+              ((symbol-function 'display-warning) #'ignore))
+      (let ((default-directory temporary-file-directory))
+        (should (equal (+jdtls--info-for-buffer "/r/") info))))))
