@@ -108,6 +108,14 @@ Signal `+jdtls-info-error' with stderr on failure."
 (defun +jdtls--dep-names (deps)
   (mapconcat (lambda (d) (format "%s@%s" (plist-get d :coordinate) (plist-get d :version))) deps ", "))
 
+(defun +jdtls--ask (prompt)
+  "Ask PROMPT with `y-or-n-p'. Quitting cancels the Eglot start.
+`inhibit-quit' is bound to nil, because `eglot-ensure' starts servers from
+`post-command-hook', where quitting is inhibited."
+  (condition-case nil
+      (let ((inhibit-quit nil)) (y-or-n-p prompt))
+    (quit (user-error "JDT.ls not started"))))
+
 (defvar +jdtls--no-create nil
   "Non-nil means do not offer to create missing worktrees.
 Bound after a failed background create, so that the start does not ask again.")
@@ -175,12 +183,12 @@ Asks before creating worktrees and before the fallback start."
                           (+jdtls--run-info dir))
                  (+jdtls-info-error
                   (+jdtls--show-error (cadr e))
-                  (unless (y-or-n-p "jdtls-info failed. Start JDT.ls without Lombok and included builds? ")
+                  (unless (+jdtls--ask "jdtls-info failed. Start JDT.ls without Lombok and included builds? ")
                     (user-error "JDT.ls not started"))
                   nil))))
     (when-let* ((missing (+jdtls-missing-default-deps info)))
       (if (and (not +jdtls--no-create)
-               (y-or-n-p (format "Create dependency worktrees for %s? " (+jdtls--dep-names missing))))
+               (+jdtls--ask (format "Create dependency worktrees for %s? " (+jdtls--dep-names missing))))
           (progn (+jdtls--create-async dir (current-buffer))
                  (user-error "jdtls-info: creating dependency worktrees; JDT.ls starts when that finishes"))
         (display-warning 'jdtls (format "No included build for missing worktrees: %s" (+jdtls--dep-names missing)))))

@@ -159,3 +159,26 @@ BIN is bound to its directory, and LOG to a log file inside it."
               ((symbol-function 'display-warning) #'ignore))
       (let ((default-directory temporary-file-directory))
         (should (equal (+jdtls--info-for-buffer "/r/") info))))))
+
+(ert-deftest jdtls-test-info-for-buffer-quit-cancels ()
+  "Quitting the create prompt cancels the start: no create, no decline warning."
+  (let ((info '(:deps ((:coordinate "a:y" :version "2" :source "default" :worktree "/w/y" :build "/w/y" :exists nil))))
+        created warned)
+    (cl-letf (((symbol-function '+jdtls--run-info) (lambda (&rest _) info))
+              ((symbol-function 'y-or-n-p) (lambda (&rest _) (signal 'quit nil)))
+              ((symbol-function '+jdtls--create-async) (lambda (&rest _) (setq created t)))
+              ((symbol-function 'display-warning) (lambda (&rest _) (setq warned t))))
+      (let ((default-directory temporary-file-directory))
+        (should (equal (cadr (should-error (+jdtls--info-for-buffer "/r/") :type 'user-error))
+                       "JDT.ls not started"))
+        (should-not created)
+        (should-not warned)))))
+
+(ert-deftest jdtls-test-info-for-buffer-quit-fallback-cancels ()
+  "Quitting the fallback prompt after a jdtls-info failure also cancels the start."
+  (cl-letf (((symbol-function '+jdtls--run-info) (lambda (&rest _) (signal '+jdtls-info-error '("boom"))))
+            ((symbol-function '+jdtls--show-error) #'ignore)
+            ((symbol-function 'y-or-n-p) (lambda (&rest _) (signal 'quit nil))))
+    (let ((default-directory temporary-file-directory))
+      (should (equal (cadr (should-error (+jdtls--info-for-buffer "/r/") :type 'user-error))
+                     "JDT.ls not started")))))
