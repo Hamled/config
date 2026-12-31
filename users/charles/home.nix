@@ -322,6 +322,7 @@
 
     awscli2
     kubectl
+    gh
 
     # Language servers
     yaml-language-server
