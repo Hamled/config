@@ -18,5 +18,9 @@
     nixosConfigurations = {
       hana = import ./machines/hana inputs {inherit (users) charles;};
     };
+
+    checks.x86_64-linux.change-password =
+      inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
+      ./users/charles/packages/change-password/test.nix;
   };
 }

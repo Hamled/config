@@ -20,6 +20,12 @@
       "openvpn"
     ];
 
+    packages = [
+      (pkgs.callPackage ./packages/change-password {
+        luksDevice = config.boot.initrd.luks.devices.sys.device;
+      })
+    ];
+
     openssh.authorizedKeys.keys = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICrtf2GddsSshWOjrpKK1uAq5MG9bsywctp8bTfwHSCl charles@hana"
     ];
