@@ -23,6 +23,9 @@
     packages = [
       (pkgs.callPackage ./packages/change-password {
         luksDevice = config.boot.initrd.luks.devices.sys.device;
+        passwordCommand = lib.getExe (pkgs.callPackage ./packages/abbrase-select {
+          abbrase = pkgs.callPackage ./packages/abbrase {};
+        });
       })
     ];
 

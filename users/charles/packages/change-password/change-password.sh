@@ -2,13 +2,12 @@
 # Executables in ~/.config/change-password/hooks.d run before the change.
 # If one exits with a nonzero status, nothing changes.
 # The old password keeps opening the disk until you run --remove-old.
-# default.nix sets LUKS_DEVICE and the strict shell options.
+# default.nix sets LUKS_DEVICE, PASSWORD_COMMAND, and the strict shell options.
 
-abbrase=$HOME/src/abbrase/abbrase
 keyring=$HOME/.local/share/keyrings/login.keyring
 hooks_dir=${XDG_CONFIG_HOME:-$HOME/.config}/change-password/hooks.d
 cryptsetup=$(type -P cryptsetup)
-new="" again="" current="" old="" # ask_secret sets these
+new="" current="" old="" # ask_secret sets current and old
 
 die() {
   printf 'change-password: %s\n' "$*" >&2
@@ -55,20 +54,10 @@ case "$#:${1-}" in
   *) die "usage: change-password [--remove-old]" ;;
 esac
 
-[[ -x $abbrase ]] || die "$abbrase is missing"
-
-read -rp "Number of trigrams, 10 bits of entropy each [5]: " trigrams
-trigrams=${trigrams:-5}
-[[ $trigrams =~ ^[1-9][0-9]?$ ]] || die "enter a number from 1 to 99"
-
-while true; do
-  "$abbrase" "$trigrams"
-  ask_secret new "New password (blank for another set)"
-  [[ -n $new ]] || continue
-  ask_secret again "New password again"
-  [[ $new != "$again" ]] || break
-  read -rp "The passwords do not match. Press Enter for another set."
-done
+# This command talks to the user on stderr and prints only the password to stdout.
+new=$("$PASSWORD_COMMAND") || die "no new password; nothing changed"
+[[ -n $new && $new != *$'\n'* ]] ||
+  die "$PASSWORD_COMMAND did not print one line; nothing changed"
 
 # Test the current password everywhere before anything changes.
 ask_current

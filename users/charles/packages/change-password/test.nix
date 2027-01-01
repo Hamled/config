@@ -20,7 +20,12 @@
       isNormalUser = true;
       initialPassword = "oldsecret";
       extraGroups = ["wheel"];
-      packages = [(pkgs.callPackage ./. {luksDevice = "/dev/vdb";})];
+      packages = [
+        (pkgs.callPackage ./. {
+          luksDevice = "/dev/vdb";
+          passwordCommand = lib.getExe (pkgs.callPackage ../abbrase-select {abbrase = pkgs.callPackage ../abbrase {};});
+        })
+      ];
     };
   };
 
@@ -55,10 +60,12 @@
 
     machine.wait_for_unit("multi-user.target")
     machine.succeed("printf oldsecret | cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file=- /dev/vdb")
-    machine.succeed("install -d -o charles /home/charles/src/abbrase")
-    machine.succeed("printf '#!/bin/sh\\necho set of $1\\n' > /home/charles/src/abbrase/abbrase; chmod +x /home/charles/src/abbrase/abbrase")
     login(1, "oldsecret")
     assert_unlocked()
+
+    with subtest("no new password changes nothing"):
+        assert "no new password" in run("not a number\\n", 1)
+        assert opens("oldsecret")
 
     with subtest("a wrong current password changes nothing"):
         run("\\nphyeigdolrejutt\\nphyeigdolrejutt\\nwrong\\n", 1)
@@ -81,8 +88,8 @@
     machine.succeed(f"rm {hooks}/site; printf '#!/bin/sh\\nread -r a; [ \"$a\" = yes ]\\n' > {hooks}/site; chmod +x {hooks}/site")
 
     with subtest("a blank entry gives another set, then all passwords change"):
-        out = run("6\\n\\nphyeigdolrejutt\\nphyeigdolrejutt\\noldsecret\\nyes\\n", 0)
-        assert out.count("set of 6") == 2
+        out = run("60\\n\\nphyeigdolrejutt\\nphyeigdolrejutt\\noldsecret\\nyes\\n", 0)
+        assert out.count("with 60 bits") == 2
         assert "Keyring password: changed" in out
         assert opens("phyeigdolrejutt") and opens("oldsecret")
 
