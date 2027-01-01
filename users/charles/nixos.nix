@@ -20,6 +20,15 @@
       "openvpn"
     ];
 
+    packages = [
+      (pkgs.callPackage ./packages/change-password {
+        luksDevice = config.boot.initrd.luks.devices.sys.device;
+        passwordCommand = lib.getExe (pkgs.callPackage ./packages/abbrase-select {
+          abbrase = pkgs.callPackage ./packages/abbrase {};
+        });
+      })
+    ];
+
     openssh.authorizedKeys.keys = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICrtf2GddsSshWOjrpKK1uAq5MG9bsywctp8bTfwHSCl charles@hana"
     ];
@@ -31,6 +40,13 @@
   programs.openvpn3.enable = true;
 
   security.pam.services.swaylock = {};
+
+  # Make `passwd` change the keyring password too. The NixOS default for
+  # pam_unix is "sufficient", which ends the stack before pam_gnome_keyring runs.
+  security.pam.services.passwd = {
+    enableGnomeKeyring = true;
+    rules.password.unix.control = lib.mkForce "required";
+  };
 
   # Log in via greetd + tuigreet on tty1, then launch Sway
   services.greetd = {
