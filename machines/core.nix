@@ -54,10 +54,15 @@
           nativeBuildInputs = [prev.makeWrapper];
           postBuild = ''
             wrapProgram $out/bin/claude --set-default CLAUDE_CODE_SHELL_PREFIX ${prev.writeShellScript "claude-code-shell" ''
+              # These interpreters are used by hooks for plugins I have installed,
+              # but there may be no system-wide installation.
               hook_path=${prev.lib.makeBinPath [prev.python3 prev.nodejs]}
               if [ -n "''${CLAUDE_PROJECT_DIR:-}" ]; then
+                # These go last to serve as a fallback when the environment that Claude Code
+                # is run within does not provide them.
                 PATH="$PATH:$hook_path"
               fi
+
               if [ -n "''${CLAUDE_CODE_SHELL_EXTRA:-}" ]; then
                 . "$CLAUDE_CODE_SHELL_EXTRA"
               fi
