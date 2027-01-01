@@ -280,6 +280,12 @@
 
     ".local/share/lombok.system.jar".source = "${pkgs.lombok}/share/java/lombok.jar";
 
+    # AWS RDS CA bundle (all regions)
+    ".local/share/ssl/certs/aws-rds-global-bundle.pem".source = pkgs.fetchurl {
+      url = "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem";
+      hash = "sha256-5bsghMz0UIe9ocm//eoOsV7mfwuRZGEG5GZxT53jx+M=";
+    };
+
     ".npmrc".text = ''
       prefix = ''${HOME}/.local/state/npm
     '';
@@ -324,6 +330,7 @@
     mailutils
     claude-code
     claude-agent-acp
+    playwright-mcp
     wmenu
 
     awscli2
