@@ -19,8 +19,16 @@
       hana = import ./machines/hana inputs {inherit (users) charles;};
     };
 
-    checks.x86_64-linux.change-password =
-      inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
-      ./users/charles/packages/change-password/test.nix;
+    checks.x86_64-linux = let
+      pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+      packages = ./users/charles/packages;
+    in {
+      abbrase-select = pkgs.callPackage (packages + "/abbrase-select/test.nix") {
+        abbrase-select = pkgs.callPackage (packages + "/abbrase-select") {
+          abbrase = pkgs.callPackage (packages + "/abbrase") {};
+        };
+      };
+      change-password = pkgs.testers.runNixOSTest (packages + "/change-password/test.nix");
+    };
   };
 }
