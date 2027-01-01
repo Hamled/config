@@ -32,6 +32,7 @@
   services = {
     resolved.enable = true;
     openssh.enable = true;
+    fwupd.enable = true;
     pipewire = {
       enable = true;
       alsa.enable = true;
