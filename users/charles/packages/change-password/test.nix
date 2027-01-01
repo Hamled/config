@@ -90,6 +90,9 @@
     with subtest("a blank entry gives another set, then all passwords change"):
         out = run("60\\n\\nphyeigdolrejutt\\nphyeigdolrejutt\\noldsecret\\nyes\\n", 0)
         assert out.count("with 60 bits") == 2
+        messages = ["Select a new password:", "New password selected.", "Updating password...", "Disk password: added"]
+        positions = [out.index(message) for message in messages]
+        assert positions == sorted(positions), positions
         assert "Keyring password: changed" in out
         assert opens("phyeigdolrejutt") and opens("oldsecret")
 

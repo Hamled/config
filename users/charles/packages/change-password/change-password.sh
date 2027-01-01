@@ -55,9 +55,11 @@ case "$#:${1-}" in
 esac
 
 # This command talks to the user on stderr and prints only the password to stdout.
+echo "Select a new password:"
 new=$("$PASSWORD_COMMAND") || die "no new password; nothing changed"
 [[ -n $new && $new != *$'\n'* ]] ||
   die "$PASSWORD_COMMAND did not print one line; nothing changed"
+echo "New password selected."
 
 # Test the current password everywhere before anything changes.
 ask_current
@@ -70,6 +72,7 @@ for hook in "$hooks_dir"/*; do
   "$hook" || die "$hook failed; nothing changed on this machine"
 done
 [[ ! -t 1 ]] || printf '\e[H\e[2J\e[3J' # remove the passwords from the terminal
+echo "Updating password..." # the disk steps take several seconds
 
 # A hook can outlast the sudo session.
 unlock_sudo || die "sudo failed; nothing changed on this machine"
