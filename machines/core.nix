@@ -41,21 +41,33 @@
         };
       })
       (final: prev: {
-        # Python for Claude Code hooks only. Claude Code sets CLAUDE_PROJECT_DIR
-        # for hooks but not for Bash tool commands, so those still need the
-        # project to supply its own Python.
+        # Claude Code runs hooks, Bash tool commands and local MCP servers through
+        # CLAUDE_CODE_SHELL_PREFIX. It sets CLAUDE_PROJECT_DIR for all of them
+        # except Bash tool commands, which must use the project's interpreters.
+        #
+        # CLAUDE_CODE_SHELL_EXTRA can name a script to source before each command.
+        # That script can read hook_path and the command in $1. PATH changes do not
+        # reach Bash tool commands, because Claude Code resets PATH for those.
         claude-code = prev.symlinkJoin {
           inherit (prev.claude-code) pname version meta;
           paths = [prev.claude-code];
           nativeBuildInputs = [prev.makeWrapper];
           postBuild = ''
-            wrapProgram $out/bin/claude --suffix PATH : ${prev.writeShellScriptBin "python3" ''
-              if [ -z "''${CLAUDE_PROJECT_DIR:-}" ]; then
-                echo "python3: command not found (this python3 is only for Claude Code hooks)" >&2
-                exit 127
+            wrapProgram $out/bin/claude --set-default CLAUDE_CODE_SHELL_PREFIX ${prev.writeShellScript "claude-code-shell" ''
+              # These interpreters are used by hooks for plugins I have installed,
+              # but there may be no system-wide installation.
+              hook_path=${prev.lib.makeBinPath [prev.python3 prev.nodejs]}
+              if [ -n "''${CLAUDE_PROJECT_DIR:-}" ]; then
+                # These go last to serve as a fallback when the environment that Claude Code
+                # is run within does not provide them.
+                PATH="$PATH:$hook_path"
               fi
-              exec ${prev.python3}/bin/python3 "$@"
-            ''}/bin
+
+              if [ -n "''${CLAUDE_CODE_SHELL_EXTRA:-}" ]; then
+                . "$CLAUDE_CODE_SHELL_EXTRA"
+              fi
+              exec ${prev.bashInteractive}/bin/bash -c "$1"
+            ''}
           '';
         };
       })
