@@ -40,6 +40,25 @@
           config.allowUnfree = true;
         };
       })
+      (final: prev: {
+        # Python for Claude Code hooks only. Claude Code sets CLAUDE_PROJECT_DIR
+        # for hooks but not for Bash tool commands, so those still need the
+        # project to supply its own Python.
+        claude-code = prev.symlinkJoin {
+          inherit (prev.claude-code) pname version meta;
+          paths = [prev.claude-code];
+          nativeBuildInputs = [prev.makeWrapper];
+          postBuild = ''
+            wrapProgram $out/bin/claude --suffix PATH : ${prev.writeShellScriptBin "python3" ''
+              if [ -z "''${CLAUDE_PROJECT_DIR:-}" ]; then
+                echo "python3: command not found (this python3 is only for Claude Code hooks)" >&2
+                exit 127
+              fi
+              exec ${prev.python3}/bin/python3 "$@"
+            ''}/bin
+          '';
+        };
+      })
     ];
   };
 
