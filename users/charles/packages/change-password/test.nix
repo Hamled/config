@@ -15,7 +15,16 @@
       }).security.pam.services.passwd;
     virtualisation.emptyDiskImages = [64];
     services.gnome.gnome-keyring.enable = true;
-    environment.systemPackages = [pkgs.cryptsetup];
+    environment.systemPackages = [
+      pkgs.cryptsetup
+      # Exit with 99 if change-password leaves sudo open in the terminal.
+      (pkgs.writeShellScriptBin "run-change-password" ''
+        change-password "$@"
+        status=$?
+        if sudo -n true 2>/dev/null; then exit 99; fi
+        exit $status
+      '')
+    ];
     users.users.charles = {
       isNormalUser = true;
       initialPassword = "oldsecret";
@@ -53,7 +62,7 @@
 
     def run(answers, status, args=""):
         machine.succeed(f"printf '{answers}' > /tmp/answers")
-        code, out = machine.execute(f"su - charles -c 'XDG_RUNTIME_DIR=/run/user/1000 change-password {args}' < /tmp/answers 2>&1")
+        code, out = machine.execute(f"su - charles -c 'XDG_RUNTIME_DIR=/run/user/1000 script -qec \"run-change-password {args}\" /dev/null' < /tmp/answers 2>&1")
         print(out)
         assert code == status, code
         return out
@@ -62,6 +71,9 @@
     machine.succeed("printf oldsecret | cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file=- /dev/vdb")
     login(1, "oldsecret")
     assert_unlocked()
+
+    with subtest("the terminal remembers sudo, so the checks below mean something"):
+        as_user("script -qec \"echo oldsecret | sudo -S -v; sudo -n true\" /dev/null")
 
     with subtest("no new password changes nothing"):
         assert "no new password" in run("not a number\\n", 1)
@@ -84,8 +96,8 @@
         run("\\nphyeigdolrejutt\\nphyeigdolrejutt\\noldsecret\\n", 1)
         assert opens("oldsecret") and not opens("phyeigdolrejutt")
 
-    # This hook also proves that a hook can ask the user a question.
-    machine.succeed(f"rm {hooks}/site; printf '#!/bin/sh\\nread -r a; [ \"$a\" = yes ]\\n' > {hooks}/site; chmod +x {hooks}/site")
+    # This hook also proves that a hook can ask a question and cannot use sudo.
+    machine.succeed(f"rm {hooks}/site; printf '#!/bin/sh\\nsudo -n true && exit 1; read -r a; [ \"$a\" = yes ]\\n' > {hooks}/site; chmod +x {hooks}/site")
 
     with subtest("a blank entry gives another set, then all passwords change"):
         out = run("60\\n\\nphyeigdolrejutt\\nphyeigdolrejutt\\noldsecret\\nyes\\n", 0)

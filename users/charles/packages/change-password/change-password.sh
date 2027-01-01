@@ -29,7 +29,8 @@ keyring_mtime() { stat -c %y "$keyring" 2>/dev/null || true; }
 
 ask_current() {
   ask_secret current "Current password"
-  sudo -k
+  sudo -k # a cached approval would let a wrong password pass
+  trap 'sudo -k' EXIT # do not leave sudo open in this terminal
   unlock_sudo || die "the current password is not your login password; nothing changed"
   opens_disk "$current" ||
     die "the current password does not open $LUKS_DEVICE; nothing changed"
@@ -67,6 +68,7 @@ ask_current
 
 # Hooks change the password in other places. They run first, so that one that
 # fails stops the change. A broken link counts as a failure, not as no hook.
+sudo -k # hooks can take minutes, and they must not get root
 for hook in "$hooks_dir"/*; do
   [[ -e $hook || -L $hook ]] || continue # the directory is missing or empty
   "$hook" || die "$hook failed; nothing changed on this machine"
@@ -74,7 +76,7 @@ done
 [[ ! -t 1 ]] || printf '\e[H\e[2J\e[3J' # remove the passwords from the terminal
 echo "Updating password..." # the disk steps take several seconds
 
-# A hook can outlast the sudo session.
+# Open sudo again after the hooks.
 unlock_sudo || die "sudo failed; nothing changed on this machine"
 trap '' INT # do not stop between the changes
 
