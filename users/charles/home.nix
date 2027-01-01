@@ -175,6 +175,12 @@
         terminal = "alacritty";
         menu = "${pkgs.wmenu}/bin/wmenu-run";
 
+        # The keyring daemon that login unlocks exits after 120 seconds unless
+        # the session completes its startup.
+        startup = [
+          {command = "${pkgs.gnome-keyring}/bin/gnome-keyring-daemon --start --components=secrets";}
+        ];
+
         keybindings = let
           modifier = config.wayland.windowManager.sway.config.modifier;
         in
